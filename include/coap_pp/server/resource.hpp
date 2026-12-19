@@ -130,29 +130,33 @@ struct RequestContext {
 };
 
 // ── AsyncResponse
-// ───────────────────────────────────────────────────────────── Deferred
-// response handle. Returned from a handler to signal async dispatch; call
-// Send() at any later time to deliver the actual response.
+// ─────────────────────────────────────────────────────────────
+// Handle for replying to a request after its handler has returned. Async
+// handlers receive one as their second parameter (see Router).
 //
-// AsyncResponse is copyable — the handler stores one copy and returns another.
-// Each copy independently tracks routing info; only one copy should call
-// Send(). A default-constructed handle silently drops Send().
+// Copies refer to the same request; only one copy should call Send(). A
+// handle delivers at most one response: further Send() calls on it, and
+// Send() on a default-constructed handle, do nothing.
 //
-// The Serializer template parameter enables Send(Response<T>) for typed
-// payloads.  Defaults to NoopSerializer, which only supports raw-byte
-//  Send(WireResponse).
+// Serializer serializes typed payloads in Send(Response<T>). The default,
+// NoopSerializer, supports raw-byte payloads only.
 template <typename Serializer = NoopSerializer>
 class AsyncResponse {
  public:
   AsyncResponse() = default;
 
-  // Populated by RawRequest::MakeAsync() — not for direct construction.
+  // Handle replying to the request described by ctx.
   explicit AsyncResponse(const RequestContext& ctx) : ctx_{ctx} {}
 
+  // True while Send() would still deliver a response.
+  [[nodiscard]] bool IsPending() const { return ctx_.responder != nullptr; }
+
   void Send(const WireResponse& resp) {
-    if (ctx_.responder == nullptr) return;
-    ctx_.responder->SendDeferredResponse(ctx_.sender, ctx_.type,
-                                         ctx_.message_id, ctx_.token, resp);
+    ResponderIF* const responder = ctx_.responder;
+    if (responder == nullptr) return;
+    ctx_.responder = nullptr;
+    responder->SendDeferredResponse(ctx_.sender, ctx_.type, ctx_.message_id,
+                                    ctx_.token, resp);
   }
 
   // Payload is referenced directly — no copy into the closure.
@@ -202,14 +206,6 @@ struct RawRequest {
 
   // Sender, message type, message ID and token of this request.
   [[nodiscard]] const RequestContext& Context() const { return ctx_; }
-
-  // Creates an AsyncResponse preloaded with the routing info for this request.
-  // Store the returned handle; return it (or a copy) from the handler.
-  // Ser defaults to NoopSerializer for raw-byte async handlers.
-  template <typename Ser = NoopSerializer>
-  AsyncResponse<Ser> MakeAsync() const {
-    return AsyncResponse<Ser>{ctx_};
-  }
 
  private:
   const coap_pp::PathParams* path_params_;

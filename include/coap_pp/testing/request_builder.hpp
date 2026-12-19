@@ -33,8 +33,8 @@ namespace coap_pp::testing {
 
 // Builds RawRequest / Request<T> objects for unit-testing handlers without a
 // CoapServer. Options are encoded exactly as on the wire, path parameters are
-// captured with the same matcher the server uses, and deferred responses
-// (MakeAsync().Send()) are recorded by Responder().
+// captured with the same matcher the server uses, and responses sent through
+// an AsyncResponse for a built request are recorded by Responder().
 //
 //   testing::RequestBuilder b{codes::kPut};
 //   b.SetUriPath("/api/config/42", "/api/config/{}");

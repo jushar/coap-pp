@@ -181,7 +181,7 @@ TEST_F(RequestBuilderTest, TypedRequest_UsableAsRawRequest) {
 // ── Async responses
 // ───────────────────────────────────────────────────────────
 
-TEST_F(RequestBuilderTest, MakeAsync_SendIsRecordedWithRoutingInfo) {
+TEST_F(RequestBuilderTest, AsyncResponse_SendIsRecordedWithRoutingInfo) {
   Token token{};
   token.bytes[0] = std::byte{0xAB};
   token.length = 1;
@@ -191,7 +191,7 @@ TEST_F(RequestBuilderTest, MakeAsync_SendIsRecordedWithRoutingInfo) {
   b.SetContext(
       RequestContext{nullptr, sender, MessageType::kNon, 0x1234, token});
 
-  auto async = b.Build().MakeAsync<U32Serializer>();
+  AsyncResponse<U32Serializer> async{b.Build().Context()};
   EXPECT_TRUE(b.Responder().responses.empty());
 
   async.Send(Response{codes::kContent, uint32_t{42}});
@@ -272,11 +272,12 @@ TEST_F(RequestBuilderTest, InvokeHandler_MalformedPayload_BadRequest) {
 }
 
 TEST_F(RequestBuilderTest, InvokeHandler_AsyncHandler_RespondsLater) {
-  AsyncResponse<U32Serializer> pending;
-  const RequestHandler handler =
-      U32Router::Bind([&pending](const Request<uint32_t>& req) {
-        pending = req.MakeAsync<U32Serializer>();
-        return pending;
+  U32Router::AsyncResponse pending;
+  uint32_t seen_body = 0;
+  const RequestHandler handler = U32Router::Bind(
+      [&](const Request<uint32_t>& req, U32Router::AsyncResponse res) {
+        seen_body = req.Body();
+        pending = std::move(res);
       });
 
   testing::RequestBuilder b{codes::kPost};
@@ -286,14 +287,124 @@ TEST_F(RequestBuilderTest, InvokeHandler_AsyncHandler_RespondsLater) {
   EXPECT_EQ(out.result, HandlerResult::kAsync);
   EXPECT_FALSE(out.response.has_value());
   EXPECT_TRUE(b.Responder().responses.empty());
+  EXPECT_EQ(seen_body, 42u);
+  EXPECT_TRUE(pending.IsPending());
 
   pending.Send(Response{codes::kChanged, uint32_t{7}});
 
   const auto& responses = b.Responder().responses;
   ASSERT_EQ(responses.size(), 1u);
   EXPECT_EQ(responses[0].response.code, codes::kChanged);
+  // Content-Format defaults to the router's Serializer::kContentFormat.
+  EXPECT_EQ(responses[0].response.content_format, ContentFormat::kOctetStream);
   EXPECT_EQ((testing::Decode<uint32_t, U32Deserializer>(responses[0].response)),
             7u);
+}
+
+TEST_F(RequestBuilderTest, InvokeHandler_RawAsyncHandler_RespondsLater) {
+  static constexpr std::string_view kBody = "later";
+  AsyncResponse<> pending;
+  const RequestHandler handler =
+      Router<>::Bind([&pending](const RawRequest&, AsyncResponse<> res) {
+        pending = std::move(res);
+      });
+
+  testing::RequestBuilder b{codes::kGet};
+  b.SetContext(RequestContext{nullptr, Endpoint{}, MessageType::kCon, 0x0077,
+                              Token{}});
+  const auto out = testing::InvokeHandler(handler, b.Build());
+
+  EXPECT_EQ(out.result, HandlerResult::kAsync);
+  EXPECT_FALSE(out.response.has_value());
+
+  pending.Send(Response{codes::kContent,
+                        as_bytes(span{kBody.data(), kBody.size()}),
+                        ContentFormat::kTextPlain});
+
+  const auto& responses = b.Responder().responses;
+  ASSERT_EQ(responses.size(), 1u);
+  EXPECT_EQ(responses[0].req_mid, 0x0077);
+  EXPECT_EQ(responses[0].req_type, MessageType::kCon);
+  EXPECT_EQ(responses[0].response.code, codes::kContent);
+  EXPECT_EQ(responses[0].response.content_format, ContentFormat::kTextPlain);
+  EXPECT_EQ(responses[0].response.PayloadString(), "later");
+}
+
+TEST_F(RequestBuilderTest, InvokeHandler_AsyncHandler_MalformedPayload_Sync400) {
+  bool called = false;
+  const RequestHandler handler = U32Router::Bind(
+      [&called](const Request<uint32_t>&, U32Router::AsyncResponse) { called = true; });
+
+  testing::RequestBuilder b{codes::kPost};
+  b.SetPayload("xy");
+  const auto out = testing::InvokeHandler(handler, b.Build());
+
+  // Deserialization fails before the handler runs, so the request is answered
+  // synchronously and no handle is ever handed out.
+  EXPECT_FALSE(called);
+  EXPECT_EQ(out.result, HandlerResult::kSync);
+  ASSERT_TRUE(out.response.has_value());
+  EXPECT_EQ(out.response->code, codes::kBadRequest);
+  EXPECT_TRUE(b.Responder().responses.empty());
+}
+
+class AsyncController {
+ public:
+  void HandleRaw(const RawRequest&, AsyncResponse<> res) const {
+    raw = std::move(res);
+  }
+  void HandleTyped(const Request<uint32_t>& req, U32Router::AsyncResponse res) const {
+    body = req.Body();
+    typed = std::move(res);
+  }
+
+  mutable AsyncResponse<> raw;
+  mutable U32Router::AsyncResponse typed;
+  mutable uint32_t body = 0;
+};
+
+TEST_F(RequestBuilderTest, InvokeHandler_AsyncMemberFunctions) {
+  AsyncController ctrl;
+  const RequestHandler raw_handler =
+      Router<>::Bind<&AsyncController::HandleRaw>(&ctrl);
+  const RequestHandler typed_handler =
+      U32Router::Bind<&AsyncController::HandleTyped>(&ctrl);
+
+  testing::RequestBuilder raw_b{codes::kGet};
+  EXPECT_EQ(testing::InvokeHandler(raw_handler, raw_b.Build()).result,
+            HandlerResult::kAsync);
+  ctrl.raw.Send(WireResponse{codes::kValid});
+  ASSERT_EQ(raw_b.Responder().responses.size(), 1u);
+  EXPECT_EQ(raw_b.Responder().responses[0].response.code, codes::kValid);
+
+  testing::RequestBuilder typed_b{codes::kPost};
+  typed_b.SetPayload(kEncoded42);
+  EXPECT_EQ(testing::InvokeHandler(typed_handler, typed_b.Build()).result,
+            HandlerResult::kAsync);
+  EXPECT_EQ(ctrl.body, 42u);
+  ctrl.typed.Send(Response{codes::kChanged, ctrl.body + 1});
+  ASSERT_EQ(typed_b.Responder().responses.size(), 1u);
+  EXPECT_EQ((testing::Decode<uint32_t, U32Deserializer>(
+                typed_b.Responder().responses[0].response)),
+            43u);
+}
+
+TEST_F(RequestBuilderTest, AsyncResponse_SecondSendOnSameHandleIsDropped) {
+  testing::RequestBuilder b{codes::kGet};
+  AsyncResponse<> async{b.Build().Context()};
+  ASSERT_TRUE(async.IsPending());
+
+  async.Send(WireResponse{codes::kContent});
+  EXPECT_FALSE(async.IsPending());
+  async.Send(WireResponse{codes::kContent});
+
+  EXPECT_EQ(b.Responder().responses.size(), 1u);
+}
+
+TEST_F(RequestBuilderTest, AsyncResponse_DefaultConstructedDropsSend) {
+  AsyncResponse<> async;
+  EXPECT_FALSE(async.IsPending());
+  async.Send(WireResponse{codes::kContent});  // must not crash
 }
 
 }  // namespace

@@ -85,6 +85,7 @@ async def main():
     await get(ctx, "/slow")                                                   # 2.05 Content after ~2 s delay
     await get(ctx, "/other")                                                  # 4.04 Not Found
     await post_pb(ctx, "/hello-world-pb", hello_req, serde_nanopb_pb2.HelloResponse)  # 2.05 HelloResponse
+    await post_pb(ctx, "/hello-world-pb-slow", hello_req, serde_nanopb_pb2.HelloResponse)  # 2.05 HelloResponse after ~2 s delay
     await post_pb(ctx, "/hello-lambda-pb", hello_req, serde_nanopb_pb2.HelloResponse) # 2.05 HelloResponse
 
     print("observing /counter-pb (one notification every ~5 s) ...")

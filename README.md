@@ -331,20 +331,28 @@ See [examples/serde_json/serde_json.cpp](examples/serde_json/serde_json.cpp) for
 
 ## Async responses
 
-Handlers can defer their reply — useful for slow operations. The server sends an empty ACK immediately (stopping CON retransmissions) and the handler delivers the real response later via `AsyncResponse::Send()`. Note that `Send()` is a library entry point: if the deferred work completes on another thread (as in the sketch below), the call must be serialized with the rest of the library per the [threading model](#threading-model):
+Handlers can defer their reply — useful for slow operations. A handler becomes async by taking an `AsyncResponse<Serializer>` (`MyRouter::AsyncResponse`) as its second parameter and returning `void`. The router creates the handle for the request and passes it in. The server sends an empty ACK immediately (stopping CON retransmissions), and the handler delivers the real response later via `Send()`. Note that `Send()` is a library entry point: if the deferred work completes on another thread (as in the sketch below), the call must be serialized with the rest of the library per the [threading model](#threading-model):
 
 ```cpp
-auto HandleSlow(const RawRequest& req) {
-    auto async = req.MakeAsync();
-    std::thread([a = async]() mutable {
+void HandleSlow(const RawRequest&, MyRouter::AsyncResponse res) {
+    std::thread([res = std::move(res)]() mutable {
         std::this_thread::sleep_for(std::chrono::seconds{2});
-        a.Send(Response{codes::kContent,
-                        as_bytes(span{kSlowText.data(), kSlowText.size()}),
-                        ContentFormat::kTextPlain});
+        res.Send(Response{codes::kContent,
+                          as_bytes(span{kSlowText.data(), kSlowText.size()}),
+                          ContentFormat::kTextPlain});
     }).detach();
-    return async;
+}
+
+// Typed: the payload is deserialized first (4.00 is still sent synchronously
+// on failure) and Send() serializes typed responses with the router's Serializer.
+void HandleSlowGreet(const Request<GreetRequest>& req, MyRouter::AsyncResponse res) {
+    std::thread([body = req.Body(), res = std::move(res)]() mutable {
+        res.Send(Response{codes::kContent, Greet(body)});
+    }).detach();
 }
 ```
+
+The request itself only lives until the handler returns, so copy whatever the deferred work needs. `AsyncResponse` is copyable, so it can be captured. 
 
 ## Observing resources (RFC 7641, server side)
 
@@ -468,7 +476,7 @@ See [examples/blockwise/blockwise.cpp](examples/blockwise/blockwise.cpp) for a c
 
 The header-only helpers in `coap_pp/testing/` let you test handlers without a `CoapServer`, `Messenger` or transport. They don't depend on a test framework. Unlike the rest of the library, they use the heap (they're meant for host-side tests).
 
-- `testing::RequestBuilder` builds `RawRequest` / `Request<T>` objects. Options are wire-encoded exactly as the server would see them, `SetUriPath(path, route_pattern)` captures path parameters (including `{*}` tails) with the server's own matcher (the pattern is the full route: router base path plus route path), and deferred responses from `MakeAsync().Send()` are recorded by `Responder()`.
+- `testing::RequestBuilder` builds `RawRequest` / `Request<T>` objects. Options are wire-encoded exactly as the server would see them, `SetUriPath(path, route_pattern)` captures path parameters (including `{*}` tails) with the server's own matcher (the pattern is the full route: router base path plus route path), and deferred responses from `AsyncResponse::Send()` are recorded by `Responder()`. To test an async handler without `Router::Bind`, pass it a handle bound to the built request: `AsyncResponse<Ser>{req.Context()}`.
 - `testing::InvokeHandler` calls a handler produced by `Router::Bind` the way the server does after route matching. That way, the Bind glue gets tested too: payload deserialization (4.00 on failure), response serialization and Content-Format defaulting.
 - `testing::Decode<T, Deserializer>` turns a captured payload back into `T`.
 
