@@ -1247,7 +1247,7 @@ TEST_F(ServerTest, Duplicate_CON_POST_Async_HandlerRunsOnce) {
       {{codes::kPost, "/slow",
         [&](const RawRequest& req, WireSender&) -> HandlerResult {
           ++call_count;
-          pending = req.MakeAsync();
+          pending = AsyncResponse<>{req.Context()};
           return HandlerResult::kAsync;
         }}}};
   RouterBase router{"", routes};
@@ -1279,8 +1279,7 @@ TEST_F(ServerTest, Async_NON_NoSendBeforeAsyncResponseSendCalled) {
   const std::array<Route, 1> routes{
       {{codes::kGet, "/slow",
         [&pending](const RawRequest& req, WireSender&) -> HandlerResult {
-          auto async = req.MakeAsync();
-          pending = async;
+          pending = AsyncResponse<>{req.Context()};
           return HandlerResult::kAsync;
         }}}};
   RouterBase router{"", routes};
@@ -1304,8 +1303,7 @@ TEST_F(ServerTest, Async_CON_SendsEmptyAckImmediately) {
   const std::array<Route, 1> routes{
       {{codes::kGet, "/slow",
         [&pending](const RawRequest& req, WireSender&) -> HandlerResult {
-          auto async = req.MakeAsync();
-          pending = async;
+          pending = AsyncResponse<>{req.Context()};
           return HandlerResult::kAsync;
         }}}};
   RouterBase router{"", routes};
@@ -1326,8 +1324,7 @@ TEST_F(ServerTest, Async_CON_DelayedResponseIsCON_WithFreshMID) {
   const std::array<Route, 1> routes{
       {{codes::kGet, "/slow",
         [&pending](const RawRequest& req, WireSender&) -> HandlerResult {
-          auto async = req.MakeAsync();
-          pending = async;
+          pending = AsyncResponse<>{req.Context()};
           return HandlerResult::kAsync;
         }}}};
   RouterBase router{"", routes};
@@ -1349,8 +1346,7 @@ TEST_F(ServerTest, Async_CON_DelayedResponse_CarriesToken) {
   const std::array<Route, 1> routes{
       {{codes::kGet, "/slow",
         [&pending](const RawRequest& req, WireSender&) -> HandlerResult {
-          auto async = req.MakeAsync();
-          pending = async;
+          pending = AsyncResponse<>{req.Context()};
           return HandlerResult::kAsync;
         }}}};
   RouterBase router{"", routes};

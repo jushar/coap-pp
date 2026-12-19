@@ -48,8 +48,8 @@ class ObservableBase;
 //   // req.PathParams().Get(0) == "foo".
 //   // Path matched but wrong method -> 4.05 Method Not Allowed.
 //   // Deserialization failure -> 4.00 Bad Request.
-//   // Async handlers return AsyncResponse from req.MakeAsync() instead of
-//   Response.
+//   // Async handlers take an AsyncResponse<Serializer> as second parameter,
+//   // return void and call Send() on the handle later.
 class CoapServer : private MessageHandlerIF, private ResponderIF {
  public:
   // Calls messenger.SetHandler(*this) immediately.

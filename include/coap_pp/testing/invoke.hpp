@@ -15,7 +15,7 @@ namespace coap_pp::testing {
 struct InvocationResult {
   HandlerResult result{HandlerResult::kSync};
   // The synchronous (piggybacked) response, if the handler sent one. Async
-  // handlers respond later via MakeAsync().Send() — see
+  // handlers respond later via AsyncResponse::Send() — see
   // RequestBuilder::Responder().
   std::optional<CapturedResponse> response{};
 };
